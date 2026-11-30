@@ -140,8 +140,8 @@ export default function AdminProductFormPage() {
     // Validation des formats et tailles
     const validFiles: File[] = []
     for (const f of files) {
-      if (f.size > 5 * 1024 * 1024) {
-        toast.error(`Le fichier ${f.name} dépasse la limite de 5 Mo.`)
+      if (f.size > 15 * 1024 * 1024) {
+        toast.error("L'image ne doit pas dépasser 15 Mo.")
         continue
       }
       validFiles.push(f)
@@ -694,11 +694,10 @@ export default function AdminProductFormPage() {
                           ])
                         }
                       }}
-                      className={`h-7 px-2.5 text-xs font-bold rounded-lg transition-colors ${
-                        alreadyAdded
-                          ? "bg-slate-900 text-white hover:bg-slate-800 shadow-2xs"
-                          : "bg-white border-slate-200 hover:bg-slate-50 text-slate-700 shadow-2xs"
-                      }`}
+                      className={`h-7 px-2.5 text-xs font-bold rounded-lg transition-colors ${alreadyAdded
+                        ? "bg-slate-900 text-white hover:bg-slate-800 shadow-2xs"
+                        : "bg-white border-slate-200 hover:bg-slate-50 text-slate-700 shadow-2xs"
+                        }`}
                     >
                       {sz} {alreadyAdded ? "✓" : "+"}
                     </Button>
@@ -727,11 +726,10 @@ export default function AdminProductFormPage() {
                               value={v.size}
                               onChange={(e) => handleUpdateVariant(idx, "size", e.target.value)}
                               placeholder="Choisir une taille"
-                              className={`h-8 text-xs w-36 ${
-                                hasAttemptedSubmit && !v.size.trim()
-                                  ? "border-rose-500 focus-visible:ring-rose-500"
-                                  : ""
-                              }`}
+                              className={`h-8 text-xs w-36 ${hasAttemptedSubmit && !v.size.trim()
+                                ? "border-rose-500 focus-visible:ring-rose-500"
+                                : ""
+                                }`}
                             />
                             {hasAttemptedSubmit && !v.size.trim() && (
                               <p className="text-[11px] text-rose-500 font-medium mt-1">
@@ -833,7 +831,7 @@ export default function AdminProductFormPage() {
                     Sélectionner une ou plusieurs photos
                   </span>
                   <span className="text-[10px] text-muted-foreground mt-0.5">
-                    JPG, PNG ou WebP (max 5 Mo chacune)
+                    JPG, PNG ou WebP (max 15 Mo chacune)
                   </span>
                 </div>
               </div>

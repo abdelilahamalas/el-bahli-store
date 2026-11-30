@@ -118,9 +118,9 @@ export default function AdminCategoriesPage() {
         })
         return
       }
-      if (file.size > 4 * 1024 * 1024) {
+      if (file.size > 15 * 1024 * 1024) {
         toast.error("Fichier trop volumineux", {
-          description: "L'image ne doit pas dépasser 4 Mo.",
+          description: "L'image ne doit pas dépasser 15 Mo.",
         })
         return
       }

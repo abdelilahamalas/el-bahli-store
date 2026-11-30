@@ -28,7 +28,7 @@ class UpdateCategoryRequest extends FormRequest
                 'max:100',
                 Rule::unique('categories', 'name')->ignore($categoryId),
             ],
-            'image' => ['nullable', 'file', 'image', 'mimes:jpeg,png,webp', 'max:4096'],
+            'image' => ['nullable', 'file', 'image', 'mimes:jpeg,png,webp', 'max:15360'],
             'is_active' => ['nullable', 'boolean'],
             'sort_order' => ['nullable', 'integer', 'min:0'],
         ];
@@ -43,6 +43,9 @@ class UpdateCategoryRequest extends FormRequest
             'name.required' => 'Le nom de la catégorie est obligatoire.',
             'name.unique' => 'Une catégorie avec ce nom existe déjà.',
             'name.max' => 'Le nom ne peut pas dépasser 100 caractères.',
+            'image.image' => 'Le fichier doit être une image.',
+            'image.mimes' => 'Formats acceptés : JPEG, PNG, WebP.',
+            'image.max' => 'L\'image ne doit pas dépasser 15 Mo.',
         ];
     }
 }

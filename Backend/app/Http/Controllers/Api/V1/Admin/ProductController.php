@@ -368,9 +368,14 @@ class ProductController extends ApiController
     public function addImage(Request $request, Product $product): JsonResponse
     {
         $request->validate([
-            'image' => ['required', 'file', 'image', 'mimes:jpeg,png,webp', 'max:4096'],
+            'image' => ['required', 'file', 'image', 'mimes:jpeg,png,webp', 'max:15360'],
             'is_main' => ['nullable', 'boolean'],
             'alt_text' => ['nullable', 'string', 'max:255'],
+        ], [
+            'image.required' => 'Une image est obligatoire.',
+            'image.image' => 'Le fichier doit être une image.',
+            'image.mimes' => 'Formats acceptés : JPEG, PNG, WebP.',
+            'image.max' => 'L\'image ne doit pas dépasser 15 Mo.',
         ]);
 
         $image = $this->imageService->addImageToProduct(

@@ -87,7 +87,7 @@ class SecuriteBackendTest extends TestCase
         $sqlInjectionPayload = "' OR '1'='1' -- ";
 
         // Search category with SQLi payload
-        $response = $this->get('/categorie/'.urlencode($sqlInjectionPayload));
+        $response = $this->get('/categorie/' . urlencode($sqlInjectionPayload));
         $this->assertTrue(in_array($response->status(), [404, 200]));
 
         // Search by reference in orders
@@ -237,9 +237,9 @@ class SecuriteBackendTest extends TestCase
     {
         $imageService = app(ImageService::class);
 
-        // Crafted tiny JPEG header with dimensions 7000x7000 (0x1B58 x 0x1B58 = 49M pixels)
-        $hex = 'ffd8ffe000104a46494600010101004800480000ffc00011081b581b5803012200021101031101ffd9';
-        $tempPath = tempnam(sys_get_temp_dir(), 'pixel_flood_').'.jpg';
+        // Crafted tiny JPEG header with dimensions 9000x9000 (0x2328 x 0x2328 = 81M pixels > 60M limit)
+        $hex = 'ffd8ffe000104a46494600010101004800480000ffc00011082328232803012200021101031101ffd9';
+        $tempPath = tempnam(sys_get_temp_dir(), 'pixel_flood_') . '.jpg';
         file_put_contents($tempPath, hex2bin($hex));
 
         $hugeImage = new UploadedFile($tempPath, 'flood.jpg', 'image/jpeg', null, true);
@@ -307,7 +307,7 @@ class SecuriteBackendTest extends TestCase
     public function test_login_throttles_after_5_failed_attempts(): void
     {
         $email = 'brute-force@test.com';
-        $throttleKey = Str::transliterate(Str::lower($email).'|127.0.0.1');
+        $throttleKey = Str::transliterate(Str::lower($email) . '|127.0.0.1');
         RateLimiter::clear($throttleKey);
 
         for ($i = 0; $i < 5; $i++) {

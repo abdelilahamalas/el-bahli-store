@@ -20,7 +20,7 @@ class UpdateSettingsRequest extends FormRequest
             'store_name' => ['required', 'string', 'min:2', 'max:100'],
             'store_phone' => ['nullable', 'string', 'max:30'],
             'store_email' => ['nullable', 'email', 'max:100'],
-            'logo' => ['nullable', 'file', 'image', 'mimes:jpeg,png,webp', 'max:4096'],
+            'logo' => ['nullable', 'file', 'image', 'mimes:jpeg,png,webp', 'max:15360'],
             'instagram_url' => [
                 'nullable',
                 'url',
@@ -52,7 +52,7 @@ class UpdateSettingsRequest extends FormRequest
             'tiktok_url.regex' => 'Le lien TikTok doit être une URL HTTPS valide (ex: https://tiktok.com/@compte).',
             'logo.image' => 'Le logo doit être une image.',
             'logo.mimes' => 'Formats acceptés : JPEG, PNG, WebP.',
-            'logo.max' => 'Le logo ne doit pas dépasser 4 Mo.',
+            'logo.max' => 'Le logo ne doit pas dépasser 15 Mo.',
         ];
     }
 }

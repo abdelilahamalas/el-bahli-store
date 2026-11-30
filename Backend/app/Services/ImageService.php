@@ -16,9 +16,9 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 class ImageService
 {
-    public const MAX_SIZE_BYTES = 4194304; // 4 Mo
+    public const MAX_SIZE_BYTES = 15728640; // 15 Mo (15 * 1024 * 1024)
 
-    public const MAX_PIXELS = 36000000; // 6000 x 6000 pixels max (Pixel flood protection)
+    public const MAX_PIXELS = 60000000; // 60 millions de pixels max (Support smartphones 48-50 Mpx tout en protégeant contre les pixel floods)
 
     public const ALLOWED_MIME_TYPES = [
         'image/jpeg',
@@ -36,6 +36,7 @@ class ImageService
     public function processImage(UploadedFile $file): array
     {
         $this->validateImage($file);
+        $this->ensureSufficientMemory();
 
         $uuid = Str::uuid()->toString();
         $mainRelativePath = "products/{$uuid}.webp";
@@ -45,15 +46,21 @@ class ImageService
 
         $source = $file->getPathname() ?: $file->getContent();
 
-        // Process 900px main version
-        $mainImage = Image::decode($source);
-        $mainImage->scaleDown(width: 900);
-        $encodedMain = $mainImage->encode($encoder);
+        try {
+            // Process 900px main version
+            $mainImage = Image::decode($source);
+            $mainImage->scaleDown(width: 900);
+            $encodedMain = $mainImage->encode($encoder);
 
-        // Process 300px thumbnail version
-        $thumbImage = Image::decode($source);
-        $thumbImage->scaleDown(width: 300);
-        $encodedThumb = $thumbImage->encode($encoder);
+            // Process 300px thumbnail version
+            $thumbImage = Image::decode($source);
+            $thumbImage->scaleDown(width: 300);
+            $encodedThumb = $thumbImage->encode($encoder);
+        } catch (\Throwable $e) {
+            throw ValidationException::withMessages([
+                'image' => "Le fichier image est invalide ou corrompu.",
+            ]);
+        }
 
         Storage::disk('public')->put($mainRelativePath, (string) $encodedMain);
         Storage::disk('public')->put($thumbRelativePath, (string) $encodedThumb);
@@ -80,7 +87,7 @@ class ImageService
             $hasExistingImages = ImageProduit::where('produit_id', $product->id)->exists();
 
             // If it's the very first image or explicitly marked main, make it main
-            $shouldBeMain = $isMain || ! $hasExistingImages;
+            $shouldBeMain = $isMain || !$hasExistingImages;
 
             if ($shouldBeMain) {
                 ImageProduit::where('produit_id', $product->id)->update(['est_principale' => false]);
@@ -124,7 +131,7 @@ class ImageService
         $hasMain = ImageProduit::where('produit_id', $product->id)->where('est_principale', true)->exists();
 
         foreach ($files as $index => $file) {
-            $isMain = (! $hasMain && $index === 0);
+            $isMain = (!$hasMain && $index === 0);
             $imageProduit = $this->addImageToProduct($product, $file, $isMain);
             $created->push($imageProduit);
             if ($isMain) {
@@ -310,9 +317,15 @@ class ImageService
         $encoder = new WebpEncoder(quality: 85, strip: true);
 
         $source = $file->getPathname() ?: $file->getContent();
-        $image = Image::decode($source);
-        $image->scaleDown(width: 800);
-        $encoded = $image->encode($encoder);
+        try {
+            $image = Image::decode($source);
+            $image->scaleDown(width: 800);
+            $encoded = $image->encode($encoder);
+        } catch (\Throwable $e) {
+            throw ValidationException::withMessages([
+                'image' => "Le fichier image est invalide ou corrompu.",
+            ]);
+        }
 
         Storage::disk('public')->put($relativePath, (string) $encoded);
 
@@ -332,9 +345,15 @@ class ImageService
         $encoder = new WebpEncoder(quality: 90, strip: true);
 
         $source = $file->getPathname() ?: $file->getContent();
-        $image = Image::decode($source);
-        $image->scaleDown(width: 500);
-        $encoded = $image->encode($encoder);
+        try {
+            $image = Image::decode($source);
+            $image->scaleDown(width: 500);
+            $encoded = $image->encode($encoder);
+        } catch (\Throwable $e) {
+            throw ValidationException::withMessages([
+                'image' => "Le fichier image est invalide ou corrompu.",
+            ]);
+        }
 
         Storage::disk('public')->put($relativePath, (string) $encoded);
 
@@ -367,7 +386,7 @@ class ImageService
      */
     public function validateImage(UploadedFile $file): void
     {
-        if (! $file->isValid()) {
+        if (!$file->isValid()) {
             throw ValidationException::withMessages([
                 'image' => 'Le fichier téléchargé est corrompu ou invalide.',
             ]);
@@ -375,27 +394,64 @@ class ImageService
 
         if ($file->getSize() > self::MAX_SIZE_BYTES) {
             throw ValidationException::withMessages([
-                'image' => "L'image ne doit pas dépasser 4 Mo.",
+                'image' => "L'image ne doit pas dépasser 15 Mo.",
             ]);
         }
 
         $realMime = $file->getMimeType();
-        if (! in_array($realMime, self::ALLOWED_MIME_TYPES, true)) {
+        if (!in_array($realMime, self::ALLOWED_MIME_TYPES, true)) {
             throw ValidationException::withMessages([
                 'image' => "Format d'image non supporté. Formats acceptés : JPEG, PNG, WebP.",
             ]);
         }
 
-        // Pixel-flood protection
+        // Verify real image format and dimensions via getimagesize
         $imageInfo = @getimagesize($file->getPathname());
-        if ($imageInfo) {
-            $width = $imageInfo[0] ?? 0;
-            $height = $imageInfo[1] ?? 0;
-            if ($width * $height > self::MAX_PIXELS) {
-                throw ValidationException::withMessages([
-                    'image' => "Les dimensions de l'image sont trop élevées (maximum 6000x6000 pixels).",
-                ]);
+        if ($imageInfo === false) {
+            throw ValidationException::withMessages([
+                'image' => "Le fichier n'est pas une image valide ou est corrompu.",
+            ]);
+        }
+
+        // Pixel-flood protection
+        $width = $imageInfo[0] ?? 0;
+        $height = $imageInfo[1] ?? 0;
+        if ($width * $height > self::MAX_PIXELS) {
+            throw ValidationException::withMessages([
+                'image' => "Les dimensions de l'image sont trop élevées (maximum 60 millions de pixels).",
+            ]);
+        }
+    }
+
+    /**
+     * Ensure sufficient memory for decoding high-resolution smartphone images (up to 50-60 Mpx).
+     */
+    protected function ensureSufficientMemory(): void
+    {
+        $currentMemory = ini_get('memory_limit');
+        if ($currentMemory !== false && $currentMemory !== '-1') {
+            $bytes = $this->parseMemoryBytes((string) $currentMemory);
+            // If less than 512 MB, attempt to raise memory limit
+            if ($bytes > 0 && $bytes < 536870912) {
+                @ini_set('memory_limit', '512M');
             }
         }
+    }
+
+    /**
+     * Parse memory limit string to bytes.
+     */
+    protected function parseMemoryBytes(string $val): int
+    {
+        $val = trim($val);
+        $last = strtolower($val[strlen($val) - 1]);
+        $valInt = (int) $val;
+
+        return match ($last) {
+            'g' => $valInt * 1024 * 1024 * 1024,
+            'm' => $valInt * 1024 * 1024,
+            'k' => $valInt * 1024,
+            default => $valInt,
+        };
     }
 }

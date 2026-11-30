@@ -46,9 +46,9 @@ class StoreProductRequest extends FormRequest
             'promotional_price' => ['nullable', 'numeric', 'min:0', 'lt:price', 'max:999999.99'],
             'sale_price' => ['nullable', 'numeric', 'min:0', 'lt:price', 'max:999999.99'],
             'is_active' => ['nullable', 'boolean'],
-            'image' => ['nullable', 'file', 'image', 'mimes:jpeg,png,webp', 'max:4096'],
+            'image' => ['nullable', 'file', 'image', 'mimes:jpeg,png,webp', 'max:15360'],
             'images' => ['nullable', 'array', 'max:10'],
-            'images.*' => ['file', 'image', 'mimes:jpeg,png,webp', 'max:4096'],
+            'images.*' => ['file', 'image', 'mimes:jpeg,png,webp', 'max:15360'],
             'sizes' => ['required_without:variants', 'array', 'min:1'],
             'sizes.*.size' => ['required', 'string', 'max:20'],
             'sizes.*.color' => ['nullable', 'string', 'max:50'],
@@ -111,7 +111,10 @@ class StoreProductRequest extends FormRequest
             'variants.*.stock.min' => 'Le stock ne peut pas être négatif.',
             'image.image' => 'Le fichier doit être une image.',
             'image.mimes' => 'Formats acceptés : JPEG, PNG, WebP.',
-            'image.max' => 'L\'image ne doit pas dépasser 4 Mo.',
+            'image.max' => 'L\'image ne doit pas dépasser 15 Mo.',
+            'images.*.image' => 'Chaque fichier doit être une image.',
+            'images.*.mimes' => 'Formats acceptés : JPEG, PNG, WebP.',
+            'images.*.max' => 'Chaque image ne doit pas dépasser 15 Mo.',
         ];
     }
 }
