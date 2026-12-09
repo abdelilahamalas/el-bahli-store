@@ -12,11 +12,20 @@ import {
   Edit,
   RefreshCw,
   Tag,
+  ImageIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { adminService } from "@/services/adminService"
 import type { AdminCategory } from "@/types/admin"
 import { getCategoryImage } from "@/utils/categoryImages"
+import {
+  IMAGE_ACCEPT_ATTR,
+  extractAxiosErrorMessage,
+  formatFileSize,
+  getImageFormatLabel,
+  shouldAttemptNativePreview,
+  validateClientImageFile,
+} from "@/utils/imageUpload"
 import { Button } from "@/components/ui/button"
 import {
   Table,
@@ -57,8 +66,23 @@ export default function AdminCategoriesPage() {
   const [isActiveInput, setIsActiveInput] = useState(true)
   const [selectedImage, setSelectedImage] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
+  const [imagePreviewError, setImagePreviewError] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const objectUrlRef = useRef<string | null>(null)
+
+  const revokeObjectPreview = () => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current)
+      objectUrlRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      revokeObjectPreview()
+    }
+  }, [])
 
   // Delete dialog state
   const [deletingCategory, setDeletingCategory] = useState<AdminCategory | null>(null)
@@ -90,21 +114,25 @@ export default function AdminCategoriesPage() {
     : "/categories/..."
 
   const handleStartCreate = () => {
+    revokeObjectPreview()
     setEditingCategory(null)
     setNameInput("")
     setIsActiveInput(true)
     setSelectedImage(null)
     setImagePreview(null)
+    setImagePreviewError(false)
     if (fileInputRef.current) fileInputRef.current.value = ""
     nameInputRef.current?.focus()
   }
 
   const handleStartEdit = (cat: AdminCategory) => {
+    revokeObjectPreview()
     setEditingCategory(cat)
     setNameInput(cat.name)
     setIsActiveInput(cat.is_active)
     setSelectedImage(null)
     setImagePreview(getCategoryImage(cat.slug, cat.image_url || cat.image) || null)
+    setImagePreviewError(false)
     if (fileInputRef.current) fileInputRef.current.value = ""
     nameInputRef.current?.focus()
   }
@@ -112,29 +140,37 @@ export default function AdminCategoriesPage() {
   const handleImageChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0]
-      if (!file.type.startsWith("image/")) {
-        toast.error("Format invalide", {
-          description: "Veuillez sélectionner un fichier image valide (PNG, JPG, WebP).",
+      const check = validateClientImageFile(file)
+      if (!check.valid) {
+        toast.error("Fichier non accepté", {
+          description: check.message,
         })
+        e.target.value = ""
         return
       }
-      if (file.size > 15 * 1024 * 1024) {
-        toast.error("Fichier trop volumineux", {
-          description: "L'image ne doit pas dépasser 15 Mo.",
-        })
-        return
-      }
+      revokeObjectPreview()
       setSelectedImage(file)
-      setImagePreview(URL.createObjectURL(file))
+      if (shouldAttemptNativePreview(file)) {
+        const blobUrl = URL.createObjectURL(file)
+        objectUrlRef.current = blobUrl
+        setImagePreview(blobUrl)
+        setImagePreviewError(false)
+      } else {
+        setImagePreview(null)
+        setImagePreviewError(true)
+      }
       toast.success("Image sélectionnée", {
         description: file.name,
       })
     }
+    e.target.value = ""
   }
 
   const handleRemoveImage = () => {
+    revokeObjectPreview()
     setSelectedImage(null)
     setImagePreview(null)
+    setImagePreviewError(false)
     if (fileInputRef.current) fileInputRef.current.value = ""
   }
 
@@ -169,13 +205,10 @@ export default function AdminCategoriesPage() {
       handleStartCreate()
       fetchCategories()
     } catch (err: unknown) {
-      let msg = "Une erreur est survenue lors de l'enregistrement."
-      if (err && typeof err === "object" && "response" in err) {
-        const axErr = err as { response?: { data?: { message?: string } } }
-        if (axErr.response?.data?.message) {
-          msg = axErr.response.data.message
-        }
-      }
+      const msg = extractAxiosErrorMessage(
+        err,
+        "Une erreur est survenue lors de l'enregistrement."
+      )
       toast.error("Impossible d'enregistrer la catégorie", {
         description: msg,
       })
@@ -493,14 +526,24 @@ export default function AdminCategoriesPage() {
                 <Label className="text-xs font-semibold text-slate-800">
                   Image de la catégorie (Optionnel)
                 </Label>
-                {imagePreview ? (
+                {imagePreview || selectedImage ? (
                   <div className="relative border border-slate-200 rounded-lg p-3 bg-slate-50/70 flex items-center gap-3.5">
-                    <div className="w-16 h-16 rounded-md overflow-hidden border border-slate-200 bg-white shrink-0 shadow-2xs">
-                      <img
-                        src={imagePreview}
-                        alt="Prévisualisation"
-                        className="w-full h-full object-cover"
-                      />
+                    <div className="w-16 h-16 rounded-md overflow-hidden border border-slate-200 bg-white shrink-0 shadow-2xs flex items-center justify-center">
+                      {imagePreview && !imagePreviewError ? (
+                        <img
+                          src={imagePreview}
+                          alt="Prévisualisation"
+                          onError={() => setImagePreviewError(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center justify-center text-slate-400 px-1 text-center">
+                          <ImageIcon className="w-5 h-5 mb-0.5" />
+                          <span className="text-[9px] font-bold uppercase">
+                            {selectedImage ? getImageFormatLabel(selectedImage) : "IMG"}
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className="text-xs font-semibold text-slate-800 truncate">
@@ -508,7 +551,7 @@ export default function AdminCategoriesPage() {
                       </p>
                       <p className="text-[11px] text-slate-400 mt-0.5">
                         {selectedImage
-                          ? `${(selectedImage.size / 1024).toFixed(0)} Ko · Prête à être enregistrée`
+                          ? `${formatFileSize(selectedImage.size)} · Prête à être enregistrée`
                           : "Enregistrée sur le serveur"}
                       </p>
                       <div className="flex items-center gap-2 mt-2">
@@ -532,7 +575,7 @@ export default function AdminCategoriesPage() {
                       id="cat-image-input"
                       ref={fileInputRef}
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
+                      accept={IMAGE_ACCEPT_ATTR}
                       onChange={handleImageChange}
                       className="hidden"
                     />
@@ -542,7 +585,7 @@ export default function AdminCategoriesPage() {
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
+                      accept={IMAGE_ACCEPT_ATTR}
                       onChange={handleImageChange}
                       className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                     />
@@ -554,7 +597,7 @@ export default function AdminCategoriesPage() {
                         Cliquez pour importer une image
                       </span>
                       <span className="text-[10px] text-slate-400">
-                        PNG, JPG ou WebP · 4 Mo max
+                        JPG, PNG, WebP, HEIC ou DNG · 50 Mo max
                       </span>
                     </div>
                   </div>

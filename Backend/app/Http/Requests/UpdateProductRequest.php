@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Services\ImageService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 
@@ -18,17 +19,17 @@ class UpdateProductRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         $merge = [];
-        if (! $this->has('sizes') && $this->has('variants')) {
+        if (!$this->has('sizes') && $this->has('variants')) {
             $merge['sizes'] = $this->input('variants');
-        } elseif ($this->has('sizes') && ! $this->has('variants')) {
+        } elseif ($this->has('sizes') && !$this->has('variants')) {
             $merge['variants'] = $this->input('sizes');
         }
 
-        if (! $this->has('promotional_price') && $this->has('sale_price')) {
+        if (!$this->has('promotional_price') && $this->has('sale_price')) {
             $merge['promotional_price'] = $this->input('sale_price');
         }
 
-        if (! empty($merge)) {
+        if (!empty($merge)) {
             $this->merge($merge);
         }
     }
@@ -46,9 +47,9 @@ class UpdateProductRequest extends FormRequest
             'promotional_price' => ['nullable', 'numeric', 'min:0', 'lt:price', 'max:999999.99'],
             'sale_price' => ['nullable', 'numeric', 'min:0', 'lt:price', 'max:999999.99'],
             'is_active' => ['nullable', 'boolean'],
-            'image' => ['nullable', 'file', 'image', 'mimes:jpeg,png,webp', 'max:15360'],
+            'image' => ImageService::laravelValidationRules(false),
             'images' => ['nullable', 'array', 'max:10'],
-            'images.*' => ['file', 'image', 'mimes:jpeg,png,webp', 'max:15360'],
+            'images.*' => ImageService::laravelValidationRules(true),
             'sizes' => ['required_without:variants', 'array', 'min:1'],
             'sizes.*.size' => ['required', 'string', 'max:20'],
             'sizes.*.color' => ['nullable', 'string', 'max:50'],
@@ -72,7 +73,7 @@ class UpdateProductRequest extends FormRequest
             if (is_array($variants)) {
                 $seen = [];
                 foreach ($variants as $index => $item) {
-                    if (! is_array($item) || empty($item['size'])) {
+                    if (!is_array($item) || empty($item['size'])) {
                         continue;
                     }
                     $size = strtolower(trim((string) $item['size']));
@@ -80,7 +81,7 @@ class UpdateProductRequest extends FormRequest
                     $key = "{$size}|{$color}";
 
                     if (isset($seen[$key])) {
-                        $colorLabel = ! empty($item['color']) && $item['color'] !== 'Standard' ? " en couleur « {$item['color']} »" : '';
+                        $colorLabel = !empty($item['color']) && $item['color'] !== 'Standard' ? " en couleur « {$item['color']} »" : '';
                         $v->errors()->add("sizes.{$index}.size", "La taille « {$item['size']} »{$colorLabel} est dupliquée dans les variantes.");
                     }
                     $seen[$key] = true;
@@ -109,12 +110,8 @@ class UpdateProductRequest extends FormRequest
             'sizes.required_without' => 'Au moins une variante avec son stock doit être renseignée.',
             'sizes.*.stock.min' => 'Le stock ne peut pas être négatif.',
             'variants.*.stock.min' => 'Le stock ne peut pas être négatif.',
-            'image.image' => 'Le fichier doit être une image.',
-            'image.mimes' => 'Formats acceptés : JPEG, PNG, WebP.',
-            'image.max' => 'L\'image ne doit pas dépasser 15 Mo.',
-            'images.*.image' => 'Chaque fichier doit être une image.',
-            'images.*.mimes' => 'Formats acceptés : JPEG, PNG, WebP.',
-            'images.*.max' => 'Chaque image ne doit pas dépasser 15 Mo.',
+            ...ImageService::laravelValidationMessages('image', "L'image"),
+            ...ImageService::laravelValidationMessages('images.*', 'Chaque image'),
         ];
     }
 }

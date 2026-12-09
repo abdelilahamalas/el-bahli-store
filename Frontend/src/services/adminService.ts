@@ -71,7 +71,7 @@ export const adminService = {
   async createProduct(formData: FormData): Promise<AdminProduct> {
     const response = await api.post<ApiResponse<AdminProduct>>("/admin/products", formData, {
       headers: { "Content-Type": "multipart/form-data" },
-      timeout: 120000,
+      timeout: 300000,
     })
     return response.data.data
   },
@@ -108,7 +108,7 @@ export const adminService = {
       formData,
       {
         headers: { "Content-Type": "multipart/form-data" },
-        timeout: 120000,
+        timeout: 300000,
       }
     )
     return response.data.data
@@ -127,7 +127,7 @@ export const adminService = {
         formData,
         {
           headers: { "Content-Type": "multipart/form-data" },
-          timeout: 120000,
+          timeout: 300000,
         }
       )
       updatedProduct = res.data.data
@@ -325,7 +325,7 @@ export const adminService = {
     const isFormData = data instanceof FormData
     const response = await api.post<ApiResponse<AdminCategory>>("/admin/categories", data, {
       headers: isFormData ? { "Content-Type": "multipart/form-data" } : undefined,
-      timeout: isFormData ? 120000 : undefined,
+      timeout: isFormData ? 300000 : undefined,
     })
     return response.data.data
   },
@@ -338,7 +338,7 @@ export const adminService = {
     const response = isFormData
       ? await api.post<ApiResponse<AdminCategory>>(`/admin/categories/${id}`, data, {
         headers: { "Content-Type": "multipart/form-data" },
-        timeout: 120000,
+        timeout: 300000,
       })
       : await api.put<ApiResponse<AdminCategory>>(`/admin/categories/${id}`, data)
     return response.data.data

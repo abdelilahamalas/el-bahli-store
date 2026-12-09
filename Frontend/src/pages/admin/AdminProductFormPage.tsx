@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ChangeEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent, type ChangeEvent } from "react"
 import { useParams, useNavigate, useSearchParams } from "react-router-dom"
 import {
   ArrowLeft,
@@ -9,10 +9,19 @@ import {
   Star,
   RefreshCw,
   ImageIcon,
+  AlertCircle,
 } from "lucide-react"
 import { toast } from "sonner"
 import { adminService } from "@/services/adminService"
 import type { AdminProduct, AdminCategory, AdminProductImage } from "@/types/admin"
+import {
+  IMAGE_ACCEPT_ATTR,
+  extractAxiosErrorMessage,
+  formatFileSize,
+  getImageFormatLabel,
+  shouldAttemptNativePreview,
+  validateClientImageFile,
+} from "@/utils/imageUpload"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -44,6 +53,21 @@ interface VariantRow {
   is_active: boolean
 }
 
+interface PendingUploadFile {
+  id: string
+  file: File
+  previewUrl: string | null
+  previewError: boolean
+  status: "pending" | "uploading" | "error"
+  errorMessage?: string
+}
+
+interface UploadProgressState {
+  current: number
+  total: number
+  fileName: string
+}
+
 export default function AdminProductFormPage() {
   const { id } = useParams<{ id: string }>()
   const [searchParams] = useSearchParams()
@@ -68,10 +92,14 @@ export default function AdminProductFormPage() {
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false)
 
   // Images state
+  const [createdProductId, setCreatedProductId] = useState<number | null>(null)
   const [existingImages, setExistingImages] = useState<AdminProductImage[]>([])
-  const [selectedNewFiles, setSelectedNewFiles] = useState<File[]>([])
-  const [filePreviews, setFilePreviews] = useState<string[]>([])
-  const [selectedNewMainIndex, setSelectedNewMainIndex] = useState(0)
+  const [pendingFiles, setPendingFiles] = useState<PendingUploadFile[]>([])
+  const [selectedNewMainId, setSelectedNewMainId] = useState<string | null>(null)
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null)
+  const blobUrlsRef = useRef<Set<string>>(new Set())
+
+  const effectiveProductId = id ?? (createdProductId !== null ? String(createdProductId) : null)
 
   // UI state
   const [categories, setCategories] = useState<AdminCategory[]>([])
@@ -125,70 +153,163 @@ export default function AdminProductFormPage() {
     loadProduct()
   }, [id, navigate])
 
-  // Clean previews on unmount
+  // Clean remaining blob previews only on unmount
   useEffect(() => {
+    const urls = blobUrlsRef.current
     return () => {
-      filePreviews.forEach((url) => URL.revokeObjectURL(url))
+      urls.forEach((url) => URL.revokeObjectURL(url))
+      urls.clear()
     }
-  }, [filePreviews])
+  }, [])
+
+  const revokePreviewUrl = (url: string | null) => {
+    if (url) {
+      URL.revokeObjectURL(url)
+      blobUrlsRef.current.delete(url)
+    }
+  }
 
   // File selection handler (multiple images at once)
   const handleFilesChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return
     const files = Array.from(e.target.files)
+    e.target.value = ""
 
-    // Validation des formats et tailles
-    const validFiles: File[] = []
+    const validItems: PendingUploadFile[] = []
     for (const f of files) {
-      if (f.size > 15 * 1024 * 1024) {
-        toast.error("L'image ne doit pas dépasser 15 Mo.")
+      const check = validateClientImageFile(f)
+      if (!check.valid) {
+        toast.error(check.message, {
+          description: f.name,
+        })
         continue
       }
-      validFiles.push(f)
+
+      const canPreview = shouldAttemptNativePreview(f)
+      let previewUrl: string | null = null
+      if (canPreview) {
+        previewUrl = URL.createObjectURL(f)
+        blobUrlsRef.current.add(previewUrl)
+      }
+
+      validItems.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        file: f,
+        previewUrl,
+        previewError: !canPreview,
+        status: "pending",
+      })
     }
 
-    if (validFiles.length === 0) return
+    if (validItems.length === 0) return
 
-    setSelectedNewFiles((prev) => [...prev, ...validFiles])
-    const newUrls = validFiles.map((f) => URL.createObjectURL(f))
-    setFilePreviews((prev) => [...prev, ...newUrls])
-    toast.success(`${validFiles.length} photo(s) ajoutée(s) à la sélection.`)
-  }
-
-  const removeSelectedFile = (index: number) => {
-    URL.revokeObjectURL(filePreviews[index])
-    setSelectedNewFiles((prev) => prev.filter((_, i) => i !== index))
-    setFilePreviews((prev) => prev.filter((_, i) => i !== index))
-    if (selectedNewMainIndex === index) {
-      setSelectedNewMainIndex(0)
-    } else if (selectedNewMainIndex > index) {
-      setSelectedNewMainIndex((prev) => prev - 1)
+    setPendingFiles((prev) => [...prev, ...validItems])
+    if (selectedNewMainId === null && existingImages.length === 0) {
+      setSelectedNewMainId(validItems[0].id)
     }
+    toast.success(`${validItems.length} photo(s) ajoutée(s) à la sélection.`)
   }
 
-  // Upload pending new images immediately in edit mode
+  const removeSelectedFile = (fileId: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((item) => item.id === fileId)
+      if (target) {
+        revokePreviewUrl(target.previewUrl)
+      }
+      const next = prev.filter((item) => item.id !== fileId)
+      if (selectedNewMainId === fileId) {
+        setSelectedNewMainId(next[0]?.id ?? null)
+      }
+      return next
+    })
+  }
+
+  const markPreviewError = (fileId: string) => {
+    setPendingFiles((prev) =>
+      prev.map((item) => (item.id === fileId ? { ...item, previewError: true } : item))
+    )
+  }
+
+  // Envoi séquentiel fiable (1 photo par requête HTTP, sans doublon lors des réessais)
+  const runSequentialUploads = async (
+    targetProductId: string | number
+  ): Promise<Array<{ name: string; message: string }>> => {
+    const queue = [...pendingFiles]
+    if (queue.length === 0) return []
+
+    // Placer l'image désignée principale en premier si présente
+    queue.sort((a, b) => {
+      if (a.id === selectedNewMainId) return -1
+      if (b.id === selectedNewMainId) return 1
+      return 0
+    })
+
+    const failures: Array<{ name: string; message: string }> = []
+
+    for (let i = 0; i < queue.length; i++) {
+      const item = queue[i]
+      const isMain = item.id === selectedNewMainId
+
+      setUploadProgress({
+        current: i + 1,
+        total: queue.length,
+        fileName: item.file.name,
+      })
+
+      setPendingFiles((prev) =>
+        prev.map((p) =>
+          p.id === item.id ? { ...p, status: "uploading", errorMessage: undefined } : p
+        )
+      )
+
+      try {
+        const updatedProduct = await adminService.uploadProductImage(
+          targetProductId,
+          item.file,
+          isMain
+        )
+
+        if (updatedProduct?.images) {
+          setExistingImages(updatedProduct.images)
+        }
+
+        // Retirer immédiatement de la file pour empêcher tout doublon si un autre fichier échoue
+        revokePreviewUrl(item.previewUrl)
+        setPendingFiles((prev) => prev.filter((p) => p.id !== item.id))
+        if (item.id === selectedNewMainId) {
+          setSelectedNewMainId(null)
+        }
+      } catch (err: unknown) {
+        const msg = extractAxiosErrorMessage(
+          err,
+          "Erreur lors du téléchargement de l'image."
+        )
+        failures.push({ name: item.file.name, message: msg })
+        setPendingFiles((prev) =>
+          prev.map((p) =>
+            p.id === item.id ? { ...p, status: "error", errorMessage: msg } : p
+          )
+        )
+      }
+    }
+
+    setUploadProgress(null)
+    return failures
+  }
+
+  // Upload pending new images immediately (edit mode or post-creation retry)
   const handleUploadPendingFiles = async () => {
-    if (!id || selectedNewFiles.length === 0) return
+    if (!effectiveProductId || pendingFiles.length === 0) return
     setIsImageActionLoading(true)
     try {
-      const updatedProduct = await adminService.uploadProductImages(id, selectedNewFiles)
-      if (updatedProduct?.images) {
-        setExistingImages(updatedProduct.images)
+      const failures = await runSequentialUploads(effectiveProductId)
+      if (failures.length === 0) {
+        toast.success("Photos ajoutées à la galerie avec succès.")
+      } else {
+        toast.error(`${failures.length} photo(s) n'ont pas pu être envoyées.`, {
+          description: `${failures[0].name} : ${failures[0].message}`,
+        })
       }
-      // Clear previews
-      filePreviews.forEach((url) => URL.revokeObjectURL(url))
-      setSelectedNewFiles([])
-      setFilePreviews([])
-      toast.success("Photos ajoutées à la galerie avec succès.")
-    } catch (err: unknown) {
-      let msg = "Erreur lors du téléchargement des images."
-      if (err && typeof err === "object" && "response" in err) {
-        const axErr = err as { response?: { data?: { message?: string } } }
-        if (axErr.response?.data?.message) {
-          msg = axErr.response.data.message
-        }
-      }
-      toast.error(msg)
     } finally {
       setIsImageActionLoading(false)
     }
@@ -196,10 +317,10 @@ export default function AdminProductFormPage() {
 
   // Set designated existing image as main
   const handleSetMainImage = async (imageId: number) => {
-    if (!id) return
+    if (!effectiveProductId) return
     setIsImageActionLoading(true)
     try {
-      const updatedProduct = await adminService.setMainProductImage(id, imageId)
+      const updatedProduct = await adminService.setMainProductImage(effectiveProductId, imageId)
       if (updatedProduct?.images) {
         setExistingImages(updatedProduct.images)
       } else {
@@ -217,10 +338,10 @@ export default function AdminProductFormPage() {
 
   // Delete an existing image
   const handleDeleteExistingImage = async (imageId: number) => {
-    if (!id) return
+    if (!effectiveProductId) return
     setIsImageActionLoading(true)
     try {
-      const updatedProduct = await adminService.deleteProductImage(id, imageId)
+      const updatedProduct = await adminService.deleteProductImage(effectiveProductId, imageId)
       if (updatedProduct?.images) {
         setExistingImages(updatedProduct.images)
       } else {
@@ -349,9 +470,11 @@ export default function AdminProductFormPage() {
     setIsSubmitting(true)
 
     try {
-      if (isEditMode && id) {
-        // Update product details and variants
-        await adminService.updateProduct(id, {
+      let targetProductId = effectiveProductId
+
+      if (targetProductId) {
+        // Update product details and variants (edit mode OR retry after initial creation)
+        await adminService.updateProduct(targetProductId, {
           name: name.trim(),
           category_id: Number(categoryId),
           price: parseFloat(price),
@@ -365,18 +488,8 @@ export default function AdminProductFormPage() {
             is_active: v.is_active,
           })),
         })
-
-        // If new images were selected during edit, upload them
-        if (selectedNewFiles.length > 0) {
-          await adminService.uploadProductImages(id, selectedNewFiles)
-        }
-
-        toast.success("Produit modifié avec succès", {
-          description: `Le produit « ${name} » a été mis à jour.`,
-        })
-        navigate("/zakaria/admin/products")
       } else {
-        // Create product via FormData
+        // 1. Créer d'abord le produit sans images (requête légère, zéro risque de dépassement POST)
         const formData = new FormData()
         formData.append("name", name.trim())
         formData.append("category_id", String(categoryId))
@@ -389,7 +502,6 @@ export default function AdminProductFormPage() {
         }
         formData.append("is_active", isActive ? "1" : "0")
 
-        // Variants
         variants.forEach((v, index) => {
           formData.append(`sizes[${index}][size]`, v.size.trim())
           formData.append(`sizes[${index}][color]`, v.color.trim() || "Standard")
@@ -397,37 +509,38 @@ export default function AdminProductFormPage() {
           formData.append(`sizes[${index}][is_active]`, v.is_active ? "1" : "0")
         })
 
-        // Images handling
-        if (selectedNewFiles.length > 0) {
-          // Designated main image
-          const mainFile = selectedNewFiles[selectedNewMainIndex] || selectedNewFiles[0]
-          formData.append("image", mainFile)
+        const created = await adminService.createProduct(formData)
+        setCreatedProductId(created.id)
+        setExistingImages(created.images || [])
+        targetProductId = String(created.id)
+      }
 
-          // Other images
-          selectedNewFiles.forEach((file, idx) => {
-            if (idx !== selectedNewMainIndex) {
-              formData.append("images[]", file)
-            }
+      // 2. Envoyer les photos une par une séquentiellement
+      if (pendingFiles.length > 0 && targetProductId) {
+        const failures = await runSequentialUploads(targetProductId)
+        if (failures.length > 0) {
+          toast.error("Certaines images n'ont pas pu être envoyées", {
+            description: `${failures[0].name} : ${failures[0].message}`,
           })
+          return
         }
+      }
 
-        await adminService.createProduct(formData)
+      if (isEditMode) {
+        toast.success("Produit modifié avec succès", {
+          description: `Le produit « ${name} » a été mis à jour.`,
+        })
+      } else {
         toast.success("Produit ajouté avec succès", {
           description: `Le produit « ${name} » a été enregistré dans la boutique.`,
         })
-        navigate("/zakaria/admin/products")
       }
+      navigate("/zakaria/admin/products")
     } catch (err: unknown) {
-      let msg = "Une erreur est survenue lors de l'enregistrement."
-      if (err && typeof err === "object" && "response" in err) {
-        const axErr = err as { response?: { data?: { message?: string; errors?: Record<string, string[]> } } }
-        if (axErr.response?.data?.errors) {
-          const firstErrKey = Object.keys(axErr.response.data.errors)[0]
-          msg = axErr.response.data.errors[firstErrKey][0]
-        } else if (axErr.response?.data?.message) {
-          msg = axErr.response.data.message
-        }
-      }
+      const msg = extractAxiosErrorMessage(
+        err,
+        "Une erreur est survenue lors de l'enregistrement."
+      )
       toast.error("Impossible d'enregistrer le produit", {
         description: msg,
       })
@@ -819,9 +932,10 @@ export default function AdminProductFormPage() {
                 <input
                   type="file"
                   multiple
-                  accept="image/jpeg,image/png,image/webp,image/jpg"
+                  accept={IMAGE_ACCEPT_ATTR}
                   onChange={handleFilesChange}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  disabled={isSubmitting || isImageActionLoading}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
                 />
                 <div className="flex flex-col items-center pointer-events-none">
                   <div className="w-9 h-9 rounded-full bg-[#FAF5E6] text-[#C9A227] flex items-center justify-center mb-2">
@@ -831,55 +945,100 @@ export default function AdminProductFormPage() {
                     Sélectionner une ou plusieurs photos
                   </span>
                   <span className="text-[10px] text-muted-foreground mt-0.5">
-                    JPG, PNG ou WebP (max 15 Mo chacune)
+                    JPG, PNG, WebP, HEIC ou DNG (max 50 Mo chacune)
                   </span>
                 </div>
               </div>
 
-              {/* New Selected Files Previews */}
-              {selectedNewFiles.length > 0 && (
-                <div className="space-y-2.5 pt-2 border-t border-border">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-foreground">
-                      Nouvelles photos ({selectedNewFiles.length})
+              {/* Progression séquentielle */}
+              {uploadProgress && (
+                <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-foreground">
+                    <span className="flex items-center gap-1.5 truncate">
+                      <RefreshCw className="w-3 h-3 animate-spin text-[#C9A227] shrink-0" />
+                      Envoi {uploadProgress.current}/{uploadProgress.total} : {uploadProgress.fileName}
                     </span>
-                    {isEditMode && (
+                    <span className="shrink-0 ml-2">
+                      {Math.round((uploadProgress.current / uploadProgress.total) * 100)}%
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* New Selected Files Previews */}
+              {pendingFiles.length > 0 && (
+                <div className="space-y-2.5 pt-2 border-t border-border">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      Nouvelles photos ({pendingFiles.length})
+                    </span>
+                    {effectiveProductId !== null && (
                       <Button
                         type="button"
                         size="sm"
                         onClick={handleUploadPendingFiles}
-                        disabled={isImageActionLoading}
+                        disabled={isImageActionLoading || isSubmitting}
                         className="h-7 text-xs bg-white text-slate-800 hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs font-semibold"
                       >
-                        Enregistrer ces photos
+                        {pendingFiles.some((p) => p.status === "error")
+                          ? "Réessayer les envois échoués"
+                          : "Enregistrer ces photos"}
                       </Button>
                     )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
-                    {filePreviews.map((previewUrl, idx) => {
-                      const isDesignatedMain = idx === selectedNewMainIndex && !isEditMode
+                    {pendingFiles.map((item) => {
+                      const isDesignatedMain = item.id === selectedNewMainId && existingImages.length === 0
+                      const hasError = item.status === "error"
                       return (
                         <div
-                          key={idx}
-                          className="rounded-lg border border-border overflow-hidden bg-neutral-50 flex flex-col justify-between"
+                          key={item.id}
+                          className={`rounded-lg border overflow-hidden bg-neutral-50 flex flex-col justify-between ${
+                            hasError ? "border-rose-300" : "border-border"
+                          }`}
                         >
-                          <div className="relative aspect-square w-full overflow-hidden bg-muted">
-                            <img
-                              src={previewUrl}
-                              alt="Nouvelle sélection"
-                              className="w-full h-full object-cover"
-                            />
+                          <div className="relative aspect-square w-full overflow-hidden bg-muted flex items-center justify-center">
+                            {item.previewUrl && !item.previewError ? (
+                              <img
+                                src={item.previewUrl}
+                                alt={item.file.name}
+                                onError={() => markPreviewError(item.id)}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="flex flex-col items-center justify-center p-2 text-center text-muted-foreground">
+                                <ImageIcon className="w-6 h-6 mb-1 text-slate-400" />
+                                <Badge variant="outline" className="text-[9px] font-bold mb-1">
+                                  {getImageFormatLabel(item.file)}
+                                </Badge>
+                                <span className="text-[10px] font-medium text-foreground line-clamp-2 break-all">
+                                  {item.file.name}
+                                </span>
+                                <span className="text-[9px] text-muted-foreground mt-0.5">
+                                  {formatFileSize(item.file.size)}
+                                </span>
+                              </div>
+                            )}
+
                             {isDesignatedMain && (
                               <Badge className="absolute top-1.5 left-1.5 bg-slate-900 text-white font-bold text-[9px] px-1.5 py-0.5 shadow-xs">
                                 Principale
                               </Badge>
                             )}
+
+                            {item.status === "uploading" && (
+                              <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
+                                <RefreshCw className="w-5 h-5 animate-spin text-white" />
+                              </div>
+                            )}
+
                             <Button
                               type="button"
                               variant="ghost"
                               size="icon"
-                              onClick={() => removeSelectedFile(idx)}
+                              disabled={item.status === "uploading"}
+                              onClick={() => removeSelectedFile(item.id)}
                               className="absolute top-1.5 right-1.5 h-6 w-6 bg-black/70 text-white rounded-md hover:bg-rose-600"
                               title="Retirer ce fichier"
                             >
@@ -887,13 +1046,21 @@ export default function AdminProductFormPage() {
                             </Button>
                           </div>
 
-                          {!isEditMode && !isDesignatedMain && (
+                          {hasError && item.errorMessage && (
+                            <div className="px-2 py-1.5 bg-rose-50 border-t border-rose-200 flex items-start gap-1 text-[10px] text-rose-700 leading-tight">
+                              <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                              <span className="break-words">{item.errorMessage}</span>
+                            </div>
+                          )}
+
+                          {existingImages.length === 0 && !isDesignatedMain && (
                             <div className="p-1.5 bg-white border-t border-border">
                               <Button
                                 type="button"
                                 variant="outline"
                                 size="sm"
-                                onClick={() => setSelectedNewMainIndex(idx)}
+                                disabled={item.status === "uploading"}
+                                onClick={() => setSelectedNewMainId(item.id)}
                                 className="w-full h-6 text-[10px] px-1 font-medium border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
                               >
                                 Définir comme principale
@@ -907,8 +1074,8 @@ export default function AdminProductFormPage() {
                 </div>
               )}
 
-              {/* Existing Images in Edit Mode */}
-              {isEditMode && (
+              {/* Existing Images in Edit Mode (or after product creation while retrying failed uploads) */}
+              {(isEditMode || createdProductId !== null) && (
                 <div className="space-y-2.5 pt-3 border-t border-border">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-foreground">

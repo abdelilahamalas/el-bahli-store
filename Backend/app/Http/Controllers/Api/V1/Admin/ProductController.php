@@ -368,20 +368,16 @@ class ProductController extends ApiController
     public function addImage(Request $request, Product $product): JsonResponse
     {
         $request->validate([
-            'image' => ['required', 'file', 'image', 'mimes:jpeg,png,webp', 'max:15360'],
+            'image' => ImageService::laravelValidationRules(true),
             'is_main' => ['nullable', 'boolean'],
             'alt_text' => ['nullable', 'string', 'max:255'],
-        ], [
-            'image.required' => 'Une image est obligatoire.',
-            'image.image' => 'Le fichier doit être une image.',
-            'image.mimes' => 'Formats acceptés : JPEG, PNG, WebP.',
-            'image.max' => 'L\'image ne doit pas dépasser 15 Mo.',
-        ]);
+        ], ImageService::laravelValidationMessages('image', "L'image"));
 
         $image = $this->imageService->addImageToProduct(
             $product,
             $request->file('image'),
             $request->boolean('is_main'),
+            null,
             $request->input('alt_text')
         );
 
