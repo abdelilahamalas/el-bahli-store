@@ -1,4 +1,5 @@
 import api from "./api"
+import { compressFormDataImages, compressImageForUpload } from "@/utils/imageUpload"
 import type { ApiResponse, PaginationMeta } from "@/types/api"
 import type {
   AdminUser,
@@ -69,7 +70,8 @@ export const adminService = {
   },
 
   async createProduct(formData: FormData): Promise<AdminProduct> {
-    const response = await api.post<ApiResponse<AdminProduct>>("/admin/products", formData, {
+    const payload = await compressFormDataImages(formData)
+    const response = await api.post<ApiResponse<AdminProduct>>("/admin/products", payload, {
       headers: { "Content-Type": "multipart/form-data" },
       timeout: 300000,
     })
@@ -98,8 +100,9 @@ export const adminService = {
     file: File,
     isMain = false
   ): Promise<AdminProduct> {
+    const fileToUpload = await compressImageForUpload(file)
     const formData = new FormData()
-    formData.append("image", file)
+    formData.append("image", fileToUpload, fileToUpload.name)
     if (isMain) {
       formData.append("is_main", "1")
     }
@@ -120,17 +123,7 @@ export const adminService = {
   ): Promise<AdminProduct> {
     let updatedProduct: AdminProduct | null = null
     for (const file of files) {
-      const formData = new FormData()
-      formData.append("image", file)
-      const res = await api.post<ApiResponse<AdminProduct>>(
-        `/admin/products/${productId}/images`,
-        formData,
-        {
-          headers: { "Content-Type": "multipart/form-data" },
-          timeout: 300000,
-        }
-      )
-      updatedProduct = res.data.data
+      updatedProduct = await this.uploadProductImage(productId, file)
     }
     if (!updatedProduct) {
       throw new Error("Aucun fichier à uploader.")
@@ -323,7 +316,8 @@ export const adminService = {
     data: FormData | { name: string; sort_order?: number; is_active?: boolean }
   ): Promise<AdminCategory> {
     const isFormData = data instanceof FormData
-    const response = await api.post<ApiResponse<AdminCategory>>("/admin/categories", data, {
+    const payload = isFormData ? await compressFormDataImages(data) : data
+    const response = await api.post<ApiResponse<AdminCategory>>("/admin/categories", payload, {
       headers: isFormData ? { "Content-Type": "multipart/form-data" } : undefined,
       timeout: isFormData ? 300000 : undefined,
     })
@@ -335,12 +329,13 @@ export const adminService = {
     data: FormData | { name: string; sort_order?: number; is_active?: boolean }
   ): Promise<AdminCategory> {
     const isFormData = data instanceof FormData
+    const payload = isFormData ? await compressFormDataImages(data) : data
     const response = isFormData
-      ? await api.post<ApiResponse<AdminCategory>>(`/admin/categories/${id}`, data, {
+      ? await api.post<ApiResponse<AdminCategory>>(`/admin/categories/${id}`, payload, {
         headers: { "Content-Type": "multipart/form-data" },
         timeout: 300000,
       })
-      : await api.put<ApiResponse<AdminCategory>>(`/admin/categories/${id}`, data)
+      : await api.put<ApiResponse<AdminCategory>>(`/admin/categories/${id}`, payload)
     return response.data.data
   },
 
@@ -363,8 +358,15 @@ export const adminService = {
     return response.data.data
   },
 
-  async updateSettings(data: Partial<StoreSettings>): Promise<StoreSettings> {
-    const response = await api.put<ApiResponse<StoreSettings>>("/admin/settings", data)
+  async updateSettings(data: FormData | Partial<StoreSettings>): Promise<StoreSettings> {
+    const isFormData = data instanceof FormData
+    const payload = isFormData ? await compressFormDataImages(data) : data
+    const response = isFormData
+      ? await api.post<ApiResponse<StoreSettings>>("/admin/settings", payload, {
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 300000,
+      })
+      : await api.put<ApiResponse<StoreSettings>>("/admin/settings", payload)
     return response.data.data
   },
 }

@@ -20,6 +20,7 @@ import type { AdminCategory } from "@/types/admin"
 import { getCategoryImage } from "@/utils/categoryImages"
 import {
   IMAGE_ACCEPT_ATTR,
+  compressImageForUpload,
   extractAxiosErrorMessage,
   formatFileSize,
   getImageFormatLabel,
@@ -187,7 +188,8 @@ export default function AdminCategoriesPage() {
       formData.append("name", nameInput.trim())
       formData.append("is_active", isActiveInput ? "1" : "0")
       if (selectedImage) {
-        formData.append("image", selectedImage)
+        const fileToUpload = await compressImageForUpload(selectedImage)
+        formData.append("image", fileToUpload, fileToUpload.name)
       }
 
       if (editingCategory) {
@@ -207,7 +209,8 @@ export default function AdminCategoriesPage() {
     } catch (err: unknown) {
       const msg = extractAxiosErrorMessage(
         err,
-        "Une erreur est survenue lors de l'enregistrement."
+        "Une erreur est survenue lors de l'enregistrement.",
+        Boolean(selectedImage)
       )
       toast.error("Impossible d'enregistrer la catégorie", {
         description: msg,

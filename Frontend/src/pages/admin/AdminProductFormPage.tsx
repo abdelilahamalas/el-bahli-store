@@ -16,6 +16,7 @@ import { adminService } from "@/services/adminService"
 import type { AdminProduct, AdminCategory, AdminProductImage } from "@/types/admin"
 import {
   IMAGE_ACCEPT_ATTR,
+  compressImageForUpload,
   extractAxiosErrorMessage,
   formatFileSize,
   getImageFormatLabel,
@@ -263,9 +264,10 @@ export default function AdminProductFormPage() {
       )
 
       try {
+        const compressedFile = await compressImageForUpload(item.file)
         const updatedProduct = await adminService.uploadProductImage(
           targetProductId,
-          item.file,
+          compressedFile,
           isMain
         )
 
@@ -282,7 +284,8 @@ export default function AdminProductFormPage() {
       } catch (err: unknown) {
         const msg = extractAxiosErrorMessage(
           err,
-          "Erreur lors du téléchargement de l'image."
+          "Erreur lors du téléchargement de l'image.",
+          true
         )
         failures.push({ name: item.file.name, message: msg })
         setPendingFiles((prev) =>
