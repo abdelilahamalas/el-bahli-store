@@ -11,7 +11,7 @@ import { usePageMeta } from "@/hooks/usePageMeta"
 
 export default function OrderSuccessPage() {
   usePageMeta({
-    title: "Commande Confirmée — El Bahli Store",
+    title: "Commande reçue — El Bahli Store",
     canonical: "https://elbahlistore.com/order-success",
     noindex: true,
   })
@@ -49,13 +49,13 @@ export default function OrderSuccessPage() {
 
             <div className="space-y-2">
               <span className="text-xs font-semibold uppercase tracking-widest text-brand-gold block">
-                Commande Validée
+                En attente de confirmation
               </span>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
-                Merci pour votre commande !
+                Commande reçue
               </h1>
               <p className="text-xs sm:text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">
-                Votre commande a été enregistrée avec succès. Notre service client prendra contact avec vous par téléphone avant l'expédition de votre colis.
+                Merci ! Votre commande a bien été enregistrée. Nous vous contacterons par téléphone pour la confirmer, selon la disponibilité du produit.
               </p>
             </div>
 

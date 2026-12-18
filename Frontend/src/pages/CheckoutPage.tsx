@@ -119,7 +119,7 @@ export default function CheckoutPage() {
       // Vider le panier UNIQUEMENT après la confirmation effective de Laravel
       clearCart()
 
-      toast.success("Commande enregistrée avec succès", {
+      toast.success("Commande reçue", {
         description: `Référence : ${orderResult.reference} · Paiement prévu à la livraison.`,
       })
 
@@ -445,7 +445,7 @@ export default function CheckoutPage() {
                           <span>Validation en cours...</span>
                         </>
                       ) : (
-                        <span>Confirmer ma commande ({total.toFixed(2)} MAD)</span>
+                        <span>Passer la commande ({total.toFixed(2)} MAD)</span>
                       )}
                     </Button>
                   </div>
