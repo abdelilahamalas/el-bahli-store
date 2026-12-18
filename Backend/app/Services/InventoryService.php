@@ -39,79 +39,84 @@ class InventoryService
      */
     public function confirmOrderStock(Order $order, ?int $userId = null): void
     {
-        // Idempotency: verify if this order has already had its stock decremented
-        $alreadyConfirmed = StockMovement::where('order_id', $order->id)
-            ->where('type', StockMovement::TYPE_ORDER_CONFIRMATION)
-            ->exists();
+        DB::transaction(function () use ($order, $userId): void {
+            /** @var Order $lockedOrder */
+            $lockedOrder = Order::with('items')->whereKey($order->id)->lockForUpdate()->firstOrFail();
 
-        if ($alreadyConfirmed || $order->confirmed_at !== null) {
-            return;
-        }
+            // Idempotency: verify if this order has already had its stock decremented
+            $alreadyConfirmed = StockMovement::where('order_id', $lockedOrder->id)
+                ->where('type', StockMovement::TYPE_ORDER_CONFIRMATION)
+                ->exists();
 
-        // Lock variants in stable order by product_id, size, color to prevent deadlocks
-        $sortedItems = $order->items
-            ->sortBy(fn ($item) => "{$item->product_id}_{$item->size}_{$item->couleur_copie}")
-            ->values();
-
-        // Pass 1: Verify all variants and stocks with lockForUpdate before modifying anything
-        $variantsToProcess = [];
-
-        foreach ($sortedItems as $item) {
-            if (! $item->product_id) {
-                continue;
+            if ($alreadyConfirmed || $lockedOrder->confirmed_at !== null) {
+                return;
             }
 
-            $color = $item->couleur_copie ?: 'Standard';
+            // Lock variants in stable order by product_id, size, color to prevent deadlocks
+            $sortedItems = $lockedOrder->items
+                ->sortBy(fn ($item) => "{$item->product_id}_{$item->size}_{$item->couleur_copie}")
+                ->values();
 
-            /** @var ProductSize|null $variant */
-            $variant = ProductSize::where('product_id', $item->product_id)
-                ->where('size', $item->size)
-                ->where('color', $color)
-                ->lockForUpdate()
-                ->first();
+            // Pass 1: Verify all variants and stocks with lockForUpdate before modifying anything
+            $variantsToProcess = [];
 
-            if (! $variant) {
-                $colorLabel = $color !== 'Standard' ? " / {$color}" : '';
-                throw ValidationException::withMessages([
-                    'stock' => "La variante « {$item->size}{$colorLabel} » du produit « {$item->product_name} » n'existe plus en stock.",
+            foreach ($sortedItems as $item) {
+                if (! $item->product_id) {
+                    continue;
+                }
+
+                $color = $item->couleur_copie ?: 'Standard';
+
+                /** @var ProductSize|null $variant */
+                $variant = ProductSize::where('product_id', $item->product_id)
+                    ->where('size', $item->size)
+                    ->where('color', $color)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (! $variant) {
+                    $colorLabel = $color !== 'Standard' ? " / {$color}" : '';
+                    throw ValidationException::withMessages([
+                        'stock' => "La variante « {$item->size}{$colorLabel} » du produit « {$item->product_name} » n'existe plus en stock.",
+                    ]);
+                }
+
+                if ($variant->stock < $item->quantity) {
+                    $colorLabel = $color !== 'Standard' ? " en couleur « {$color} »" : '';
+                    throw ValidationException::withMessages([
+                        'stock' => "Stock insuffisant pour « {$item->product_name} » en taille « {$item->size} »{$colorLabel} (stock disponible : {$variant->stock}, quantité requise : {$item->quantity}). La commande reste en attente.",
+                    ]);
+                }
+
+                $variantsToProcess[] = [
+                    'variant' => $variant,
+                    'quantity' => (int) $item->quantity,
+                ];
+            }
+
+            // Pass 2: Atomically decrement all variants and write stock movement records
+            foreach ($variantsToProcess as $entry) {
+                /** @var ProductSize $variant */
+                $variant = $entry['variant'];
+                $qty = $entry['quantity'];
+
+                $before = $variant->stock;
+                $after = $before - $qty;
+
+                $variant->decrement('stock', $qty);
+
+                StockMovement::create([
+                    'product_size_id' => $variant->id,
+                    'order_id' => $lockedOrder->id,
+                    'user_id' => $userId,
+                    'type' => StockMovement::TYPE_ORDER_CONFIRMATION,
+                    'quantity_before' => $before,
+                    'quantity_delta' => -$qty,
+                    'quantity_after' => $after,
+                    'reason' => "Confirmation de la commande {$lockedOrder->reference}",
                 ]);
             }
-
-            if ($variant->stock < $item->quantity) {
-                $colorLabel = $color !== 'Standard' ? " en couleur « {$color} »" : '';
-                throw ValidationException::withMessages([
-                    'stock' => "Stock insuffisant pour « {$item->product_name} » en taille « {$item->size} »{$colorLabel} (stock disponible : {$variant->stock}, quantité requise : {$item->quantity}). La commande reste en attente.",
-                ]);
-            }
-
-            $variantsToProcess[] = [
-                'variant' => $variant,
-                'quantity' => (int) $item->quantity,
-            ];
-        }
-
-        // Pass 2: Atomically decrement all variants and write stock movement records
-        foreach ($variantsToProcess as $entry) {
-            /** @var ProductSize $variant */
-            $variant = $entry['variant'];
-            $qty = $entry['quantity'];
-
-            $before = $variant->stock;
-            $after = $before - $qty;
-
-            $variant->decrement('stock', $qty);
-
-            StockMovement::create([
-                'product_size_id' => $variant->id,
-                'order_id' => $order->id,
-                'user_id' => $userId,
-                'type' => StockMovement::TYPE_ORDER_CONFIRMATION,
-                'quantity_before' => $before,
-                'quantity_delta' => -$qty,
-                'quantity_after' => $after,
-                'reason' => "Confirmation de la commande {$order->reference}",
-            ]);
-        }
+        });
     }
 
     /**
@@ -121,61 +126,66 @@ class InventoryService
      */
     public function restoreOrderStock(Order $order, ?int $userId = null): void
     {
-        // Only restore if confirmation movement exists or order was confirmed
-        $wasConfirmed = StockMovement::where('order_id', $order->id)
-            ->where('type', StockMovement::TYPE_ORDER_CONFIRMATION)
-            ->exists() || ($order->confirmed_at !== null);
+        DB::transaction(function () use ($order, $userId): void {
+            /** @var Order $lockedOrder */
+            $lockedOrder = Order::with('items')->whereKey($order->id)->lockForUpdate()->firstOrFail();
 
-        if (! $wasConfirmed) {
-            // Order was still pending: stock was never decremented, nothing to restore!
-            return;
-        }
+            // Only restore if confirmation movement exists or order was confirmed
+            $wasConfirmed = StockMovement::where('order_id', $lockedOrder->id)
+                ->where('type', StockMovement::TYPE_ORDER_CONFIRMATION)
+                ->exists() || ($lockedOrder->confirmed_at !== null);
 
-        // Idempotency: verify if cancellation movement already exists
-        $alreadyRestored = StockMovement::where('order_id', $order->id)
-            ->where('type', StockMovement::TYPE_ORDER_CANCELLATION)
-            ->exists();
-
-        if ($alreadyRestored || $order->cancelled_at !== null) {
-            return;
-        }
-
-        $sortedItems = $order->items
-            ->sortBy(fn ($item) => "{$item->product_id}_{$item->size}_{$item->couleur_copie}")
-            ->values();
-
-        foreach ($sortedItems as $item) {
-            if (! $item->product_id) {
-                continue;
+            if (! $wasConfirmed) {
+                // Order was still pending: stock was never decremented, nothing to restore!
+                return;
             }
 
-            $color = $item->couleur_copie ?: 'Standard';
+            // Idempotency: verify if cancellation movement already exists
+            $alreadyRestored = StockMovement::where('order_id', $lockedOrder->id)
+                ->where('type', StockMovement::TYPE_ORDER_CANCELLATION)
+                ->exists();
 
-            /** @var ProductSize|null $variant */
-            $variant = ProductSize::where('product_id', $item->product_id)
-                ->where('size', $item->size)
-                ->where('color', $color)
-                ->lockForUpdate()
-                ->first();
-
-            if ($variant) {
-                $before = $variant->stock;
-                $after = $before + $item->quantity;
-
-                $variant->increment('stock', $item->quantity);
-
-                StockMovement::create([
-                    'product_size_id' => $variant->id,
-                    'order_id' => $order->id,
-                    'user_id' => $userId,
-                    'type' => StockMovement::TYPE_ORDER_CANCELLATION,
-                    'quantity_before' => $before,
-                    'quantity_delta' => +$item->quantity,
-                    'quantity_after' => $after,
-                    'reason' => "Annulation de la commande {$order->reference}",
-                ]);
+            if ($alreadyRestored || $lockedOrder->cancelled_at !== null) {
+                return;
             }
-        }
+
+            $sortedItems = $lockedOrder->items
+                ->sortBy(fn ($item) => "{$item->product_id}_{$item->size}_{$item->couleur_copie}")
+                ->values();
+
+            foreach ($sortedItems as $item) {
+                if (! $item->product_id) {
+                    continue;
+                }
+
+                $color = $item->couleur_copie ?: 'Standard';
+
+                /** @var ProductSize|null $variant */
+                $variant = ProductSize::where('product_id', $item->product_id)
+                    ->where('size', $item->size)
+                    ->where('color', $color)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($variant) {
+                    $before = $variant->stock;
+                    $after = $before + $item->quantity;
+
+                    $variant->increment('stock', $item->quantity);
+
+                    StockMovement::create([
+                        'product_size_id' => $variant->id,
+                        'order_id' => $lockedOrder->id,
+                        'user_id' => $userId,
+                        'type' => StockMovement::TYPE_ORDER_CANCELLATION,
+                        'quantity_before' => $before,
+                        'quantity_delta' => +$item->quantity,
+                        'quantity_after' => $after,
+                        'reason' => "Annulation de la commande {$lockedOrder->reference}",
+                    ]);
+                }
+            }
+        });
     }
 
     /**

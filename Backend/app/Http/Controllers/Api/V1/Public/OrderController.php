@@ -29,9 +29,10 @@ class OrderController extends ApiController
         }
 
         $idempotencyToken = (string) $request->validated('idempotency_token');
+        $cacheKey = 'order_idem_'.$idempotencyToken;
 
         // Prevent double submission within 15 minutes using atomic cache lock
-        $acquired = Cache::add('order_idem_'.$idempotencyToken, true, now()->addMinutes(15));
+        $acquired = Cache::add($cacheKey, true, now()->addMinutes(15));
         if (! $acquired) {
             return $this->error(
                 'Cette commande a déjà été enregistrée ou est en cours de traitement.',
@@ -42,17 +43,22 @@ class OrderController extends ApiController
 
         $validated = $request->validated();
 
-        $order = $this->orderService->createOrder(
-            [
-                'customer_name' => $validated['customer_name'],
-                'customer_phone' => $validated['customer_phone'],
-                'city' => $validated['city'],
-                'address' => $validated['address'],
-                'note' => $validated['note'] ?? null,
-            ],
-            $validated['items'],
-            $request->ip()
-        );
+        try {
+            $order = $this->orderService->createOrder(
+                [
+                    'customer_name' => $validated['customer_name'],
+                    'customer_phone' => $validated['customer_phone'],
+                    'city' => $validated['city'],
+                    'address' => $validated['address'],
+                    'note' => $validated['note'] ?? null,
+                ],
+                $validated['items'],
+                $request->ip()
+            );
+        } catch (\Throwable $e) {
+            Cache::forget($cacheKey);
+            throw $e;
+        }
 
         // Generate signed confirmation URL
         $confirmationUrl = URL::temporarySignedRoute(

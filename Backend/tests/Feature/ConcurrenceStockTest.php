@@ -7,7 +7,9 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductSize;
+use App\Models\StockMovement;
 use App\Models\User;
+use App\Services\InventoryService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
@@ -184,5 +186,141 @@ class ConcurrenceStockTest extends TestCase
 
         // Aucune commande supplémentaire n'a été insérée
         $this->assertEquals(1, Order::where('reference', $res1->json('data.reference'))->count());
+    }
+
+    /**
+     * Correctif 1 (a & c) : Si POST /api/v1/orders échoue (ex. stock insuffisant 422),
+     * aucune commande ni ligne orpheline n'est créée et le jeton d'idempotence est libéré
+     * pour permettre un retry valide (201) avec le même token.
+     */
+    public function test_failed_order_releases_idempotency_token_and_leaves_no_orphans(): void
+    {
+        $idempotencyToken = 'idem_retry_after_fail_'.uniqid();
+
+        // Tentative 1 : quantité 2 > stock disponible (1) -> 422
+        $resFail = $this->postJson('/api/v1/orders', [
+            'customer_name' => 'Client Retry',
+            'customer_phone' => '0612345679',
+            'city' => 'Casablanca',
+            'address' => 'Anfa 10',
+            'idempotency_token' => $idempotencyToken,
+            'items' => [
+                [
+                    'product_id' => $this->product->id,
+                    'size' => 'L',
+                    'color' => 'Noir',
+                    'quantity' => 2,
+                ],
+            ],
+        ]);
+
+        $resFail->assertStatus(422)
+            ->assertJsonValidationErrors(['items']);
+
+        // Aucune commande ni order_item orphelin après échec
+        $this->assertSame(0, Order::count());
+        $this->assertSame(0, OrderItem::count());
+
+        // Tentative 2 (retry avec le MÊME token et quantité valide 1) -> 201 Created
+        $resRetry = $this->postJson('/api/v1/orders', [
+            'customer_name' => 'Client Retry',
+            'customer_phone' => '0612345679',
+            'city' => 'Casablanca',
+            'address' => 'Anfa 10',
+            'idempotency_token' => $idempotencyToken,
+            'items' => [
+                [
+                    'product_id' => $this->product->id,
+                    'size' => 'L',
+                    'color' => 'Noir',
+                    'quantity' => 1,
+                ],
+            ],
+        ]);
+
+        $resRetry->assertStatus(201);
+        $this->assertSame(1, Order::count());
+        $this->assertSame(1, OrderItem::count());
+
+        // Une troisième soumission avec ce token désormais réussi reste bloquée (409)
+        $resDup = $this->postJson('/api/v1/orders', [
+            'customer_name' => 'Client Retry',
+            'customer_phone' => '0612345679',
+            'city' => 'Casablanca',
+            'address' => 'Anfa 10',
+            'idempotency_token' => $idempotencyToken,
+            'items' => [
+                [
+                    'product_id' => $this->product->id,
+                    'size' => 'L',
+                    'color' => 'Noir',
+                    'quantity' => 1,
+                ],
+            ],
+        ]);
+
+        $resDup->assertStatus(409);
+        $this->assertSame(1, Order::count());
+    }
+
+    /**
+     * Correctif 2 : Appels directs répétés de InventoryService::confirmOrderStock()
+     * puis restoreOrderStock() sur la même commande = un seul décrément et un seul restock.
+     */
+    public function test_direct_inventory_service_confirm_and_restore_are_idempotent_under_row_lock(): void
+    {
+        $this->variantUnique->update(['stock' => 5]);
+
+        $order = Order::create([
+            'reference' => 'CMD-DIRECT-IDEM-001',
+            'customer_name' => 'Client Direct',
+            'customer_phone' => '0633333333',
+            'city' => 'Rabat',
+            'address' => 'Hassan 2',
+            'status' => 'pending',
+            'payment_method' => 'cod',
+            'payment_status' => 'pending',
+            'subtotal' => 899.00,
+            'delivery_fee' => 0.00,
+            'total' => 899.00,
+        ]);
+
+        OrderItem::create([
+            'order_id' => $order->id,
+            'product_id' => $this->product->id,
+            'product_name' => $this->product->name,
+            'size' => 'L',
+            'couleur_copie' => 'Noir',
+            'unit_price' => 899.00,
+            'quantity' => 2,
+            'line_total' => 1798.00,
+        ]);
+
+        /** @var InventoryService $inventoryService */
+        $inventoryService = app(InventoryService::class);
+
+        // Appel direct 2 fois à confirmOrderStock() -> 1 seul décrément (5 -> 3) et 1 seul mouvement
+        $inventoryService->confirmOrderStock($order, $this->admin->id);
+        $inventoryService->confirmOrderStock($order, $this->admin->id);
+
+        $this->assertSame(3, $this->variantUnique->fresh()->stock);
+        $this->assertSame(
+            1,
+            StockMovement::where('order_id', $order->id)
+                ->where('type', StockMovement::TYPE_ORDER_CONFIRMATION)
+                ->count()
+        );
+
+        // Appel direct 2 fois à restoreOrderStock() -> 1 seul restock (3 -> 5) et 1 seul mouvement
+        $inventoryService->restoreOrderStock($order, $this->admin->id);
+        $inventoryService->restoreOrderStock($order, $this->admin->id);
+
+        $this->assertSame(5, $this->variantUnique->fresh()->stock);
+        $this->assertSame(
+            1,
+            StockMovement::where('order_id', $order->id)
+                ->where('type', StockMovement::TYPE_ORDER_CANCELLATION)
+                ->count()
+        );
     }
 }
